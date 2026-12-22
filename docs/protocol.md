@@ -70,7 +70,7 @@ against the frame:
 
 | Frame offset | Meaning |
 | :-- | :-- |
-| `[6]` | state: 0 idle, 1 printing, 3 ejecting |
+| `[6]` | state: 0 idle, 1 printing, 2 feeding, 3 ejecting |
 | `[9]` | supply level |
 | `[10]` | head temperature, °C |
 | `[12]` | error flag |

@@ -73,7 +73,7 @@ class Status:
     """What the printer says about itself."""
 
     state: int
-    """0 idle, 1 printing, 3 ejecting."""
+    """0 idle, 1 printing, 2 feeding, 3 ejecting."""
     paper: bool | None
     """False when the roll is empty. None if the reply was too short to say."""
     temperature: int
