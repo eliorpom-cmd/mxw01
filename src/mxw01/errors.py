@@ -6,8 +6,8 @@ from __future__ import annotations
 class PrinterError(Exception):
     """Base class.
 
-    `lines_sent` is 0 when nothing reached the printer, so the job can be sent again
-    without any risk of printing it twice.
+    `lines_sent` counts the image rows that went out, or may have. At 0 nothing was
+    printed, so the job can be sent again without any risk of printing it twice.
     """
 
     lines_sent: int = 0

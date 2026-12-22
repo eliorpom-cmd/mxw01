@@ -31,7 +31,13 @@ def prepare_image(
         with Image.open(image) as opened:
             opened.load()
             image = opened
-    picture = ImageOps.exif_transpose(image).convert("RGBA")
+    picture = ImageOps.exif_transpose(image)
+    if picture.mode == "F":
+        raise ValueError("floating point images are not supported, convert to 8 bits first")
+    if picture.mode.startswith("I"):
+        # 16-bit grayscale. Pillow would clip it to white instead of scaling it.
+        picture = picture.convert("I").point(lambda value: value * (1 / 257)).convert("L")
+    picture = picture.convert("RGBA")
     if picture.width > WIDTH_PIXELS:
         height = max(1, round(picture.height * WIDTH_PIXELS / picture.width))
         picture = picture.resize((WIDTH_PIXELS, height), Image.Resampling.LANCZOS)
@@ -54,9 +60,9 @@ def image_to_lines(
     With `rotate` the bottom of the picture comes out first, so it reads the right way up
     once torn off.
     """
+    page = prepare_image(image, dither=dither)
     from PIL import Image
 
-    page = prepare_image(image, dither=dither)
     if rotate:
         page = page.transpose(Image.Transpose.ROTATE_180)
     # In Pillow 1 is white, on the wire 1 is black.

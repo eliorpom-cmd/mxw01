@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import time
 
 import pytest
@@ -41,6 +42,7 @@ def test_print_order_on_the_wire(printer):
         ({"error": 1, "error_code": 4}, mxw01.PrinterTooHot),
         ({"error": 1, "error_code": 8}, mxw01.PrinterError),
         ({"silent": True}, mxw01.PrinterOffline),
+        ({"status_size": 9}, mxw01.PrinterError),
     ],
 )
 def test_refusals_send_no_image_data(printer, setup, error):
@@ -176,3 +178,141 @@ def test_discover_keeps_only_printers(monkeypatch):
 
     monkeypatch.setattr(aio.BleakScanner, "discover", scan)
     assert [found.address for found in mxw01.discover()] == ["3", "1"]
+
+
+def test_failed_job_leaves_no_half_open_session(printer):
+    printer.wrong_checksum = True
+    with MXW01(min_gap=0) as mx:
+        with pytest.raises(mxw01.TransferError):
+            mx.print_lines(rows(3))
+        assert not mx.is_open
+        printer.wrong_checksum = False
+        mx.print_lines(rows(3))
+    assert printer.connects == 2
+
+
+def test_cancelled_print_drops_the_connection(printer):
+    printer.hang_on_row = 2
+
+    async def scenario():
+        async with AsyncMXW01() as mx:
+            job = asyncio.create_task(mx.print_lines(rows(5)))
+            while printer.writes < 2:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await job
+            assert not mx.is_open
+
+    asyncio.run(scenario())
+
+
+def test_unanswered_print_request(printer):
+    printer.mute = {p.CMD_PRINT}
+    with MXW01() as mx:
+        with pytest.raises(mxw01.PrinterError) as caught:
+            mx.print_lines(rows(3))
+        assert caught.value.lines_sent == 0 and not mx.is_open
+
+
+def test_broken_link_is_replaced(printer):
+    with MXW01() as mx:
+        printer.broken_writes = True
+        with pytest.raises(mxw01.PrinterOffline):
+            mx.status()
+        printer.broken_writes = False
+        assert mx.status().paper
+    assert printer.connects == 2
+
+
+def test_connection_that_hangs_is_retried(printer, monkeypatch):
+    monkeypatch.setattr(aio, "SETUP_TIMEOUT_S", 0.1)
+    printer.hang_on_connect = True
+    with MXW01() as mx:
+        assert mx.is_open
+    assert printer.connects == 2
+
+
+def test_stalled_row_counts_as_sent(printer, monkeypatch):
+    monkeypatch.setattr(aio, "WRITE_TIMEOUT_S", 0.1)
+    printer.hang_on_row = 1
+    with MXW01() as mx, pytest.raises(mxw01.TransferError) as caught:
+        mx.print_lines(rows(3))
+    assert caught.value.lines_sent == 1
+
+
+def test_lost_connection_does_not_wait_for_the_print_timeout(printer):
+    printer.drop_on = p.CMD_FLUSH
+    start = time.monotonic()
+    with MXW01() as mx, pytest.raises(mxw01.TransferError):
+        mx.print_lines(rows(10))
+    assert time.monotonic() - start < 3
+
+
+def test_lost_rows_slow_down_the_next_print(printer, monkeypatch):
+    monkeypatch.setattr(aio, "PACE_S", 0.001)
+    printer.wrong_checksum = True
+    mx = AsyncMXW01(min_gap=0)
+
+    async def scenario():
+        for _ in range(8):
+            with pytest.raises(mxw01.TransferError):
+                await mx.print_lines(rows(1))
+        await mx.close()
+
+    asyncio.run(scenario())
+    assert mx._pace == aio.PACE_MAX_S
+
+
+def test_waits_for_the_previous_feed(printer):
+    printer.states = [2, 2]
+    with MXW01() as mx:
+        mx.print_lines(rows(2))
+    assert sent(printer).count(p.CMD_STATUS) == 3
+
+
+def test_printer_that_stays_busy(printer, monkeypatch):
+    monkeypatch.setattr(aio, "BUSY_TIMEOUT_S", 0.1)
+    printer.states = [1] * 50
+    with MXW01() as mx, pytest.raises(mxw01.PrinterError, match="busy"):
+        mx.print_lines(rows(2))
+    assert not printer.data
+
+
+def test_unanswered_feed_is_an_error(printer):
+    printer.mute = {p.CMD_FEED}
+    with MXW01() as mx, pytest.raises(mxw01.PrinterOffline):
+        mx.feed(3)
+
+
+def test_threads_can_close_and_reuse(printer):
+    mx = MXW01(min_gap=0)
+    errors = []
+
+    def work():
+        try:
+            mx.print_lines(rows(2), feed=0)
+        except Exception as err:
+            errors.append(err)
+
+    for _ in range(3):
+        threads = [threading.Thread(target=work, daemon=True) for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        mx.close()
+        for thread in threads:
+            thread.join(10)
+            assert not thread.is_alive()
+    mx.close()
+    assert errors == []
+
+
+def test_discover_inside_a_running_loop(monkeypatch):
+    async def scan(timeout, return_adv):
+        return {}
+
+    async def notebook():
+        return mxw01.discover()
+
+    monkeypatch.setattr(aio.BleakScanner, "discover", scan)
+    assert asyncio.run(notebook()) == []

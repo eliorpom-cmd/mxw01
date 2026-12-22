@@ -35,6 +35,9 @@ DEFAULT_FEED = 7
 
 SCAN_TIMEOUT_S = 8.0
 CONNECT_TIMEOUT_S = 15.0
+# Finding the services and subscribing come on top, and bleak does not bound them on macOS.
+SETUP_TIMEOUT_S = 25.0
+BUSY_TIMEOUT_S = 20.0
 REPLY_TIMEOUT_S = 4.0
 WRITE_TIMEOUT_S = 5.0
 PRINT_BASE_TIMEOUT_S = 8.0
@@ -96,9 +99,10 @@ class AsyncMXW01:
         self.address = address
         self.min_gap = min_gap
         self._client: BleakClient | None = None
-        self._waiters: dict[int, asyncio.Future[bytes]] = {}
+        self._waiters: dict[int, asyncio.Future[bytes | None]] = {}
         self._lock = asyncio.Lock()
         self._last_print_at: float | None = None
+        self._pace = PACE_S
 
     async def __aenter__(self) -> AsyncMXW01:
         await self.open()
@@ -149,10 +153,16 @@ class AsyncMXW01:
                     "no MXW01 in range: it is off, asleep or connected to another device. "
                     "Only its button wakes it."
                 )
-        client = BleakClient(target, timeout=CONNECT_TIMEOUT_S)
-        try:
+        client = BleakClient(
+            target, disconnected_callback=self._on_disconnect, timeout=CONNECT_TIMEOUT_S
+        )
+
+        async def set_up() -> None:
             await client.connect()
             await client.start_notify(p.CHAR_NOTIFY, self._on_notify)
+
+        try:
+            await asyncio.wait_for(set_up(), SETUP_TIMEOUT_S)
         except BaseException as err:
             await self._quietly_disconnect(client)
             if isinstance(err, Exception):
@@ -173,6 +183,15 @@ class AsyncMXW01:
             log.debug("disconnect failed: %s", err)
 
     # -- the wire ----------------------------------------------------------------
+
+    def _on_disconnect(self, client: BleakClient) -> None:
+        if client is not self._client:
+            return
+        self._client = None
+        # Whoever waits for a reply will not get one: let them know now.
+        for waiter in self._waiters.values():
+            if not waiter.done():
+                waiter.set_result(None)
 
     def _on_notify(self, _characteristic: Any, data: bytearray) -> None:
         reply = p.parse_notification(bytes(data))
@@ -196,6 +215,8 @@ class AsyncMXW01:
         except PrinterError:
             raise
         except Exception as err:
+            # The link may still claim to be up. The next call starts a fresh one.
+            await self._disconnect()
             raise PrinterOffline(f"could not write: {err or type(err).__name__}") from err
 
     async def _ask(
@@ -209,11 +230,14 @@ class AsyncMXW01:
         """Send a command and return the payload of its reply, or None if none comes."""
         expected = command if reply is None else reply
         # Listen BEFORE sending, or a fast reply finds nobody there and is lost.
-        waiter: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
+        waiter: asyncio.Future[bytes | None] = asyncio.get_running_loop().create_future()
         self._waiters[expected] = waiter
         try:
             await self._send(command, payload)
-            return await asyncio.wait_for(waiter, REPLY_TIMEOUT_S if timeout is None else timeout)
+            answer = await asyncio.wait_for(waiter, REPLY_TIMEOUT_S if timeout is None else timeout)
+            if answer is None:
+                raise PrinterOffline("the connection was lost")
+            return answer
         except asyncio.TimeoutError:
             return None
         finally:
@@ -248,8 +272,9 @@ class AsyncMXW01:
             await self._feed(units)
 
     async def _feed(self, units: int) -> None:
-        if units:
-            await self._ask(p.CMD_FEED, units.to_bytes(2, "little"))
+        if units and await self._ask(p.CMD_FEED, units.to_bytes(2, "little")) is None:
+            await self._disconnect()
+            raise PrinterOffline("the printer did not answer the feed request")
 
     # -- printing ----------------------------------------------------------------
 
@@ -296,11 +321,18 @@ class AsyncMXW01:
         async with self._lock:
             await self._wait_for_gap()
             await self._open()
-            await self._start(len(rows), intensity)
+            await self._check_ready(intensity)
             try:
-                await self._transfer(rows)
-            finally:
-                self._last_print_at = time.monotonic()
+                await self._request_print(len(rows))
+                try:
+                    await self._transfer(rows)
+                finally:
+                    self._last_print_at = time.monotonic()
+            except BaseException:
+                # The printer may still be waiting for the rest of this job. On the same
+                # connection it could take the next one for it.
+                await self._disconnect()
+                raise
             try:
                 await self._feed(feed)
             except PrinterError as err:
@@ -311,11 +343,17 @@ class AsyncMXW01:
         if self._last_print_at is not None:
             await asyncio.sleep(max(0.0, self._last_print_at + self.min_gap - time.monotonic()))
 
-    async def _start(self, line_count: int, intensity: int) -> None:
-        """Everything that can refuse the job, before any image data goes out."""
+    async def _check_ready(self, intensity: int) -> None:
+        """Everything that can refuse the job, before the printer hears about it."""
         await self._send(p.CMD_INTENSITY, bytes([intensity]))
         await asyncio.sleep(0.1)
         status = await self._status()
+        deadline = time.monotonic() + BUSY_TIMEOUT_S
+        while status.state and not status.error:  # still printing, feeding or ejecting
+            if time.monotonic() > deadline:
+                raise PrinterError(f"the printer stays busy (state {status.state})")
+            await asyncio.sleep(0.2)
+            status = await self._status()
         # Paper BEFORE the error flag: some firmwares raise both on an empty roll, and
         # the flag alone would hide the real reason.
         if status.paper is False:
@@ -329,6 +367,10 @@ class AsyncMXW01:
             raise PrinterError(
                 f"the printer reports error 0x{status.error_code:02X} (status {status.raw.hex()})"
             )
+        if status.paper is None:
+            raise PrinterError(f"cannot tell if there is paper (status {status.raw.hex()})")
+
+    async def _request_print(self, line_count: int) -> None:
         request = line_count.to_bytes(2, "little") + bytes([0x30, MODE_SHORT_EJECT])
         reply = await self._ask(p.CMD_PRINT, request)
         if reply is None:
@@ -339,10 +381,10 @@ class AsyncMXW01:
     async def _transfer(self, rows: list[bytes]) -> None:
         sent = 0
         try:
-            pace = PACE_S
+            pace = self._pace
             checksum = 0
             for row in rows:
-                pace = await self._write_row(row, pace)
+                pace = await self._write_row(row, sent + 1, pace)
                 checksum = p.crc8(row, checksum)
                 sent += 1
                 await asyncio.sleep(pace)
@@ -354,21 +396,27 @@ class AsyncMXW01:
                 timeout=PRINT_BASE_TIMEOUT_S + len(rows) * PRINT_S_PER_LINE,
             )
             if done is None:
+                self._slow_down()
                 raise TransferError("the printer never confirmed the end of the print")
             # Image data is never acknowledged. This checksum is the only proof that all of
             # it arrived, in order.
             if len(done) < 2 or done[1] != checksum:
+                self._slow_down()
                 raise TransferError(
                     f"checksum mismatch: sent 0x{checksum:02X}, printer answered {done.hex()}"
                 )
         except PrinterError as err:
             error = err if isinstance(err, TransferError) else TransferError(str(err))
-            error.lines_sent = sent
+            error.lines_sent = max(sent, error.lines_sent)
             if error is err:
                 raise
             raise error from err
 
-    async def _write_row(self, row: bytes, pace: float) -> float:
+    def _slow_down(self) -> None:
+        """Start the next print slower: on macOS, rows sent too fast are lost in silence."""
+        self._pace = min(self._pace * 2, PACE_MAX_S)
+
+    async def _write_row(self, row: bytes, number: int, pace: float) -> float:
         """Write one row, slowing down on each stall. Returns the pace to carry on with."""
         for attempt in range(1, WRITE_ATTEMPTS + 1):
             try:
@@ -376,7 +424,9 @@ class AsyncMXW01:
                 return pace
             except asyncio.TimeoutError as err:
                 # Unlike a refused write, this row may have gone out: do not repeat it.
-                raise TransferError("the connection stalled") from err
+                error = TransferError("the connection stalled")
+                error.lines_sent = number
+                raise error from err
             except PrinterError:
                 raise
             except Exception as err:

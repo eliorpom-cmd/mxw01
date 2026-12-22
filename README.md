@@ -62,7 +62,7 @@ Using asyncio? `AsyncMXW01` has the same methods with `await`, and `discover_asy
 
 ### Errors
 
-All of them are `PrinterError`. If `error.lines_sent` is 0, nothing reached the paper and you can safely try again.
+All of them are `PrinterError`. If `error.lines_sent` is 0, nothing was printed and you can safely try again.
 
 | Error | Meaning |
 | :-- | :-- |

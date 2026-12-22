@@ -38,7 +38,7 @@ def _run(args: argparse.Namespace) -> None:
         if not printers:
             raise PrinterError("no MXW01 in range. Press its button to wake it.")
         return
-    if args.command == "print" and args.preview:
+    if args.command == "print" and args.preview is not None:
         prepare_image(args.image, dither=not args.no_dither).save(args.preview)
         return
     with MXW01(args.address) as printer:

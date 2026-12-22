@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 from PIL import Image
 
@@ -69,3 +71,21 @@ def test_cli(printer, tmp_path, capsys):
     assert main(["print", str(path)]) == 1
     assert "roll is empty" in capsys.readouterr().err
     assert main(["print", "missing.png"]) == 1
+    printer.paper = True
+    printer.data.clear()
+    assert main(["print", str(path), "--preview", ""]) == 1 and not printer.data
+
+
+def test_sixteen_bit_images_are_scaled(tmp_path):
+    gradient = Image.linear_gradient("L").resize((300, 40))
+    deep = gradient.convert("I").point(lambda value: value * 257).convert("I;16")
+    deep.save(tmp_path / "deep.png")
+    assert image_to_lines(tmp_path / "deep.png") == image_to_lines(gradient)
+    with pytest.raises(ValueError, match="floating"):
+        prepare_image(gradient.convert("F"))
+
+
+def test_missing_pillow_says_what_to_install(monkeypatch):
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    with pytest.raises(ImportError, match=r"mxw01\[image\]"):
+        image_to_lines("cat.png")
