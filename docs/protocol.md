@@ -197,6 +197,11 @@ paper: print two marks and measure the white between them.
 
 ## What is still unknown
 
+* Why mode `0x01` still ejects about 3 cm of paper after some images. It happens
+  before the completion notification, while the state is `3`. That phase lasted
+  about 1.2 s with the extra paper and 0.15 s without. The same image gives the
+  same result, but neither its length, its blank lines nor its ink coverage
+  explains it. State `2` is something else: it was read right after an `A3` feed.
 * What `ae04`, `ae05`, `ae10` and the `ae3a` service are for. They stay silent
   through a print. Worth probing if a reliability problem resists everything
   else.
