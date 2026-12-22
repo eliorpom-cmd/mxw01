@@ -35,6 +35,12 @@ def test_status_fields():
     assert status.paper is False
 
 
+def test_status_read_from_a_real_printer_without_a_roll():
+    status = Status.parse(bytes.fromhex("00000059100001015d0a"))
+    assert status is not None and status.paper is False
+    assert (status.error, status.error_code, status.temperature) == (1, 1, 16)
+
+
 def test_short_status_does_not_invent_paper():
     status = Status.parse(bytes(9))
     assert status is not None and status.paper is None

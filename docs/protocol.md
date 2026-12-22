@@ -74,8 +74,8 @@ against the frame:
 | `[9]` | supply level |
 | `[10]` | head temperature, °C |
 | `[12]` | error flag |
-| `[13]` | error code, when the flag is set: `0x01` or `0x09` no paper, `0x04` overheated, `0x08` low battery. Not measured here: from [CatPrinterBLE](https://github.com/MaikelChan/CatPrinterBLE) |
-| `[15]` | **paper**: `0x00` loaded, `0x07` empty |
+| `[13]` | error code, when the flag is set: `0x01` or `0x09` no paper, `0x04` overheated, `0x08` low battery. `0x01` was confirmed with the roll taken out, the others come from [CatPrinterBLE](https://github.com/MaikelChan/CatPrinterBLE) |
+| `[15]` | **paper**: `0x00` loaded, anything else empty (`0x07` and `0x0A` seen) |
 
 The temperature is real: it rises about 1 °C per 32-line black band and falls
 at rest. It is what makes a thermal cut-out possible.
@@ -88,6 +88,11 @@ percentage.
 
 With the roll empty, `[15]` is `0x07` and **the error flag `[12]` stays
 `0x00`**. Verified over 34 healthy frames and 5 empty ones.
+
+It is not always so. In a later test (2026-12-22, one reading before and one
+after a refused print), with the roll taken out, `[15]` was `0x0A`, the error
+flag was `0x01` and the error code `0x01`. What makes the difference is not
+known, so read both.
 
 Why it is the worst failure in the whole protocol: with no paper, the printer
 **accepts the entire buffer and returns the correct checksum** — it really did

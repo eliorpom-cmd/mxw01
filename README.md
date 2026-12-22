@@ -4,7 +4,7 @@ A Python driver for the **MXW01**, the cheap 58 mm Bluetooth "cat printer".
 
 A driver for this printer can report success with nothing on the paper. This one is built to avoid that:
 
-- **It knows when the paper is out.** With an empty roll the printer can accept the job, keep its error flag at 0, and print nothing. `mxw01` reads the paper byte, not just that flag, and refuses to print.
+- **It knows when the paper is out.** An empty roll does not always raise the printer's error flag, and the printer can then accept a job and print nothing. `mxw01` reads both the paper byte and the flag before each print, and refuses if either says the roll is empty.
 - **It checks that every print arrived whole.** Image data is sent over Bluetooth without any acknowledgement. The printer returns a checksum at the end, and `mxw01` compares it.
 
 Works on macOS, Linux and Windows, wherever [bleak](https://github.com/hbldh/bleak) does. Python 3.10 or later.
