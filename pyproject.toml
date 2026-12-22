@@ -1,0 +1,57 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mxw01"
+version = "0.1.0"
+description = "Driver for the MXW01 Bluetooth thermal printer that knows when the paper is out and checks that every print arrived whole"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Elior Pommier" }]
+requires-python = ">=3.10"
+keywords = ["mxw01", "thermal-printer", "cat-printer", "bluetooth", "ble", "bleak"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Topic :: Printing",
+    "Topic :: System :: Hardware :: Hardware Drivers",
+    "Typing :: Typed",
+]
+dependencies = ["bleak>=0.22"]
+
+[project.optional-dependencies]
+image = ["pillow>=10"]
+
+[project.scripts]
+mxw01 = "mxw01.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/eliorpom-cmd/mxw01"
+Protocol = "https://github.com/eliorpom-cmd/mxw01/blob/main/docs/protocol.md"
+Issues = "https://github.com/eliorpom-cmd/mxw01/issues"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.9", "mypy>=1.14", "pillow>=10"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "docs", "README.md", "CHANGELOG.md", "LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC"]
+ignore = ["ASYNC109"]
+
+[tool.mypy]
+strict = true
+packages = ["mxw01"]
